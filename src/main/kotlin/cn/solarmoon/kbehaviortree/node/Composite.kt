@@ -1,64 +1,60 @@
 package cn.solarmoon.kbehaviortree.node
 
-import cn.solarmoon.kbehaviortree.TreeNodeResult
 import cn.solarmoon.kbehaviortree.Status
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
 enum class ParallelPolicy { AND, OR }
 
 @Serializable
+@SerialName("sequence")
 data class Sequence(val children: List<TreeNode> = emptyList()) : Composite
 @Serializable
+@SerialName("selector")
 data class Selector(val children: List<TreeNode> = emptyList()) : Composite
 @Serializable
+@SerialName("parallel")
 data class Parallel(val children: List<TreeNode> = emptyList(), val policy: ParallelPolicy = ParallelPolicy.AND) : Composite
 
-fun <Intent> Sequence.execute(nodeExecutor: (TreeNode) -> TreeNodeResult<Intent>): TreeNodeResult<Intent> {
-    val accumulatedIntents = mutableListOf<Intent>()
+fun Sequence.execute(nodeExecutor: (TreeNode) -> Status): Status {
     for (child in children) {
-        val result = nodeExecutor(child)
-        accumulatedIntents.addAll(result.intents)
-        if (result.status != Status.SUCCESS) {
-            return TreeNodeResult(result.status, accumulatedIntents)
+        val status = nodeExecutor(child)
+        if (status != Status.SUCCESS) {
+            return status
         }
     }
-    return TreeNodeResult(Status.SUCCESS, accumulatedIntents)
+    return Status.SUCCESS
 }
 
-fun <Intent> Selector.execute(nodeExecutor: (TreeNode) -> TreeNodeResult<Intent>): TreeNodeResult<Intent> {
-    val accumulatedIntents = mutableListOf<Intent>()
+fun Selector.execute(nodeExecutor: (TreeNode) -> Status): Status {
     for (child in children) {
-        val result = nodeExecutor(child)
-        accumulatedIntents.addAll(result.intents)
-        if (result.status != Status.FAILURE) {
-            return TreeNodeResult(result.status, accumulatedIntents)
+        val status = nodeExecutor(child)
+        if (status != Status.FAILURE) {
+            return status
         }
     }
-    return TreeNodeResult(Status.FAILURE, accumulatedIntents)
+    return Status.FAILURE
 }
 
-fun <Intent> Parallel.execute(nodeExecutor: (TreeNode) -> TreeNodeResult<Intent>): TreeNodeResult<Intent> {
-    val results = children.map { nodeExecutor(it) }
-
-    val allIntents = results.flatMap { it.intents }
-    val statuses = results.map { it.status }
+fun Parallel.execute(nodeExecutor: (TreeNode) -> Status): Status {
+    val statuses = children.map { nodeExecutor(it) }
 
     return when (policy) {
         ParallelPolicy.AND -> {
-            if (statuses.any { it == Status.FAILURE }) TreeNodeResult(Status.FAILURE, allIntents)
-            else if (statuses.all { it == Status.SUCCESS }) TreeNodeResult(Status.SUCCESS, allIntents)
-            else TreeNodeResult(Status.RUNNING, allIntents)
+            if (statuses.any { it == Status.FAILURE }) Status.FAILURE
+            else if (statuses.all { it == Status.SUCCESS }) Status.SUCCESS
+            else Status.RUNNING
         }
         ParallelPolicy.OR -> {
-            if (statuses.any { it == Status.SUCCESS }) TreeNodeResult(Status.SUCCESS, allIntents)
-            else if (statuses.all { it == Status.FAILURE }) TreeNodeResult(Status.FAILURE, allIntents)
-            else TreeNodeResult(Status.RUNNING, allIntents)
+            if (statuses.any { it == Status.SUCCESS }) Status.SUCCESS
+            else if (statuses.all { it == Status.FAILURE }) Status.FAILURE
+            else Status.RUNNING
         }
     }
 }
 
-fun <Intent> executeComposite(node: Composite, nodeExecutor: (TreeNode) -> TreeNodeResult<Intent>) = when (node) {
+fun executeComposite(node: Composite, nodeExecutor: (TreeNode) -> Status) = when (node) {
     is Sequence -> node.execute(nodeExecutor)
     is Selector -> node.execute(nodeExecutor)
     is Parallel -> node.execute(nodeExecutor)

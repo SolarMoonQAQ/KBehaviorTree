@@ -1,6 +1,6 @@
 package cn.solarmoon.kbehaviortree.node
 
-import cn.solarmoon.kbehaviortree.TreeNodeResult
+import cn.solarmoon.kbehaviortree.Status
 import kotlinx.serialization.Polymorphic
 import kotlinx.serialization.Serializable
 
@@ -9,13 +9,16 @@ sealed interface TreeNode
 
 @Serializable
 sealed interface Composite : TreeNode
+@Serializable
+sealed interface Decorator : TreeNode
 
 @Polymorphic
 interface Task: TreeNode
 
-fun <Intent> TreeNode.execute(taskExecutor: (Task) -> TreeNodeResult<Intent>): TreeNodeResult<Intent> = when (this) {
+fun TreeNode.execute(taskExecutor: (Task) -> Status): Status = when (this) {
     is Composite -> executeComposite(this) {
         it.execute(taskExecutor)
     }
+    is Decorator -> executeDecorator(this, taskExecutor)
     is Task -> taskExecutor(this)
 }

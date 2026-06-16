@@ -1,35 +1,26 @@
-package node
+package cn.solarmoon.kbehaviortree
 
-import cn.solarmoon.kbehaviortree.TreeNodeResult
-import cn.solarmoon.kbehaviortree.Status
 import cn.solarmoon.kbehaviortree.node.ParallelPolicy
 import cn.solarmoon.kbehaviortree.node.Task
 import cn.solarmoon.kbehaviortree.node.execute
-import cn.solarmoon.kbehaviortree.sequenceTree
-import cn.solarmoon.kbehaviortree.selectorTree
-import cn.solarmoon.kbehaviortree.parallelTree
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-class BehaviorTreeTest {
+class BehaviorTreeLogicTest {
 
-    // 1. 外部业务层拓展一个 MockTask，用来注入测试数据
-    private data class MockTask(
-        val id: String,
-        val returnStatus: Status,
-        val produceIntents: List<String> = emptyList()
-    ) : Task
+    // 1. 模拟任务节点
+    private data class MockTask(val id: String, val returnStatus: Status) : Task
 
-    // 2. 运行时记录器：用来抓取哪些 Task 真正被执行了（验证短路与全量轮询）
+    // 2. 执行追踪器
     private val executedTaskIds = mutableListOf<String>()
 
-    // 3. 统一的任务执行器（Lambda 实体）
-    private val taskExecutor: (Task) -> TreeNodeResult<String> = { task ->
+    // 3. 匹配源码签名的执行器： (Task) -> Status
+    private val taskExecutor: (Task) -> Status = { task ->
         if (task is MockTask) {
-            executedTaskIds.add(task.id) // 记录执行痕迹
-            TreeNodeResult(task.returnStatus, task.produceIntents)
+            executedTaskIds.add(task.id)
+            task.returnStatus
         } else {
-            TreeNodeResult(Status.FAILURE)
+            Status.FAILURE
         }
     }
 
@@ -37,113 +28,182 @@ class BehaviorTreeTest {
         executedTaskIds.clear()
     }
 
-    // ==================== Sequence 顺序节点测试 ====================
+    // ==========================================
+    // Sequence (顺序节点) 测试
+    // 标准：依次执行，遇到 FAILURE 或 RUNNING 立即返回。全部 SUCCESS 才返回 SUCCESS。
+    // ==========================================
 
     @Test
-    fun `Sequence should short-circuit on first FAILURE`() {
+    fun `Sequence - All SUCCESS returns SUCCESS`() {
         resetTracker()
-
-        // 💡 运用 DSL 编排：成功 -> 失败 -> 成功（第三个应该被短路）
         val tree = sequenceTree {
-            +MockTask("任务A", Status.SUCCESS, listOf("意图A"))
-            +MockTask("任务B", Status.FAILURE, listOf("意图B"))
-            +MockTask("任务C", Status.SUCCESS, listOf("意图C"))
-        }
-
-        // 💡 修正：调用你定义的 TreeNode.execute 扩展函数
-        val result = tree.execute(taskExecutor)
-
-        assertEquals(Status.FAILURE, result.status)
-        assertEquals(listOf("任务A", "任务B"), executedTaskIds) // 任务C 没有被执行
-        assertEquals(listOf("意图A", "意图B"), result.intents) // 只拿到了到失败为止的意图
-    }
-
-    @Test
-    fun `Sequence should short-circuit on RUNNING`() {
-        resetTracker()
-
-        // 💡 运用 DSL 编排：成功 -> 运行中 -> 成功（第三个应该被短路）
-        val tree = sequenceTree {
-            +MockTask("任务A", Status.SUCCESS)
-            +MockTask("任务B", Status.RUNNING)
-            +MockTask("任务C", Status.SUCCESS)
+            +MockTask("A", Status.SUCCESS)
+            +MockTask("B", Status.SUCCESS)
         }
 
         val result = tree.execute(taskExecutor)
-
-        assertEquals(Status.RUNNING, result.status)
-        assertEquals(listOf("任务A", "任务B"), executedTaskIds) // 任务C 被卡住
+        assertEquals(Status.SUCCESS, result)
+        assertEquals(listOf("A", "B"), executedTaskIds)
     }
 
-    // ==================== Selector 选择节点测试 ====================
+    @Test
+    fun `Sequence - Short-circuits on FAILURE`() {
+        resetTracker()
+        val tree = sequenceTree {
+            +MockTask("A", Status.SUCCESS)
+            +MockTask("B", Status.FAILURE)
+            +MockTask("C", Status.SUCCESS) // 应被跳过
+        }
+
+        val result = tree.execute(taskExecutor)
+        assertEquals(Status.FAILURE, result)
+        assertEquals(listOf("A", "B"), executedTaskIds)
+    }
 
     @Test
-    fun `Selector should short-circuit on first SUCCESS`() {
+    fun `Sequence - Short-circuits on RUNNING`() {
         resetTracker()
+        val tree = sequenceTree {
+            +MockTask("A", Status.SUCCESS)
+            +MockTask("B", Status.RUNNING)
+            +MockTask("C", Status.SUCCESS) // 应被跳过
+        }
 
-        // 💡 运用 DSL 编排：失败 -> 成功 -> 失败（第三个应该被短路）
+        val result = tree.execute(taskExecutor)
+        assertEquals(Status.RUNNING, result)
+        assertEquals(listOf("A", "B"), executedTaskIds)
+    }
+
+    // ==========================================
+    // Selector (选择节点) 测试
+    // 标准：依次执行，遇到 SUCCESS 或 RUNNING 立即返回。全部 FAILURE 才返回 FAILURE。
+    // ==========================================
+
+    @Test
+    fun `Selector - All FAILURE returns FAILURE`() {
+        resetTracker()
         val tree = selectorTree {
-            +MockTask("任务A", Status.FAILURE, listOf("意图A"))
-            +MockTask("任务B", Status.SUCCESS, listOf("意图B"))
-            +MockTask("任务C", Status.FAILURE, listOf("意图C"))
+            +MockTask("A", Status.FAILURE)
+            +MockTask("B", Status.FAILURE)
         }
 
         val result = tree.execute(taskExecutor)
-
-        assertEquals(Status.SUCCESS, result.status)
-        assertEquals(listOf("任务A", "任务B"), executedTaskIds) // 任务C 被跳过
-        assertEquals(listOf("意图A", "意图B"), result.intents)
+        assertEquals(Status.FAILURE, result)
+        assertEquals(listOf("A", "B"), executedTaskIds)
     }
 
-    // ==================== Parallel 并行节点测试 ====================
+    @Test
+    fun `Selector - Short-circuits on SUCCESS`() {
+        resetTracker()
+        val tree = selectorTree {
+            +MockTask("A", Status.FAILURE)
+            +MockTask("B", Status.SUCCESS)
+            +MockTask("C", Status.FAILURE) // 应被跳过
+        }
+
+        val result = tree.execute(taskExecutor)
+        assertEquals(Status.SUCCESS, result)
+        assertEquals(listOf("A", "B"), executedTaskIds)
+    }
 
     @Test
-    fun `Parallel AND policy must execute all children without short-circuiting`() {
+    fun `Selector - Short-circuits on RUNNING`() {
         resetTracker()
+        val tree = selectorTree {
+            +MockTask("A", Status.FAILURE)
+            +MockTask("B", Status.RUNNING)
+            +MockTask("C", Status.SUCCESS) // 应被跳过
+        }
 
-        // 💡 运用 DSL 编排：AND 策略下，第一个就是 FAILURE
+        val result = tree.execute(taskExecutor)
+        assertEquals(Status.RUNNING, result)
+        assertEquals(listOf("A", "B"), executedTaskIds)
+    }
+
+    // ==========================================
+    // Parallel (并行节点) 测试
+    // 标准：无短路逻辑，总是会 map 遍历所有子节点。
+    // AND 策略：有 FAILURE 则 FAILURE，全 SUCCESS 则 SUCCESS，否则 RUNNING。
+    // OR 策略：有 SUCCESS 则 SUCCESS，全 FAILURE 则 FAILURE，否则 RUNNING。
+    // ==========================================
+
+    @Test
+    fun `Parallel AND - Evaluates all, returns FAILURE if any fails`() {
+        resetTracker()
         val tree = parallelTree(ParallelPolicy.AND) {
-            +MockTask("任务A", Status.FAILURE, listOf("意图A"))
-            +MockTask("任务B", Status.SUCCESS, listOf("意图B"))
+            +MockTask("A", Status.SUCCESS)
+            +MockTask("B", Status.FAILURE)
+            +MockTask("C", Status.SUCCESS) // 不短路，必须执行
         }
 
         val result = tree.execute(taskExecutor)
-
-        assertEquals(Status.FAILURE, result.status)
-        // 核心断言：即使 任务A 失败了，任务B 作为并行节点，也必须在这一帧被轮询执行！
-        assertEquals(listOf("任务A", "任务B"), executedTaskIds)
-        assertEquals(listOf("意图A", "意图B"), result.intents)
+        assertEquals(Status.FAILURE, result)
+        assertEquals(listOf("A", "B", "C"), executedTaskIds) // 验证没有短路
     }
 
     @Test
-    fun `Parallel OR policy must execute all children even after a SUCCESS`() {
+    fun `Parallel AND - Returns RUNNING if no FAILURE and not all SUCCESS`() {
         resetTracker()
+        val tree = parallelTree(ParallelPolicy.AND) {
+            +MockTask("A", Status.SUCCESS)
+            +MockTask("B", Status.RUNNING)
+        }
 
-        // 💡 运用 DSL 编排：OR 策略下，第一个就是 SUCCESS
+        val result = tree.execute(taskExecutor)
+        assertEquals(Status.RUNNING, result)
+        assertEquals(listOf("A", "B"), executedTaskIds)
+    }
+
+    @Test
+    fun `Parallel OR - Evaluates all, returns SUCCESS if any succeeds`() {
+        resetTracker()
         val tree = parallelTree(ParallelPolicy.OR) {
-            +MockTask("任务A", Status.SUCCESS, listOf("意图A"))
-            +MockTask("任务B", Status.RUNNING, listOf("意图B"))
+            +MockTask("A", Status.FAILURE)
+            +MockTask("B", Status.SUCCESS)
+            +MockTask("C", Status.FAILURE) // 不短路，必须执行
         }
 
         val result = tree.execute(taskExecutor)
-
-        assertEquals(Status.SUCCESS, result.status)
-        // 核心断言：即使 任务A 已经成功触发了 OR 边界，任务B 也必须被执行，不能被惰性断掉！
-        assertEquals(listOf("任务A", "任务B"), executedTaskIds)
-        assertEquals(listOf("意图A", "意图B"), result.intents)
+        assertEquals(Status.SUCCESS, result)
+        assertEquals(listOf("A", "B", "C"), executedTaskIds) // 验证没有短路
     }
 
     @Test
-    fun `Parallel should sustain RUNNING state`() {
+    fun `Parallel OR - Returns RUNNING if no SUCCESS and not all FAILURE`() {
         resetTracker()
-
-        // 💡 运用 DSL 编排：AND 策略下，有人 SUCCESS，有人 RUNNING
-        val tree = parallelTree(ParallelPolicy.AND) {
-            +MockTask("任务A", Status.SUCCESS)
-            +MockTask("任务B", Status.RUNNING)
+        val tree = parallelTree(ParallelPolicy.OR) {
+            +MockTask("A", Status.FAILURE)
+            +MockTask("B", Status.RUNNING)
         }
 
         val result = tree.execute(taskExecutor)
-        assertEquals(Status.RUNNING, result.status)
+        assertEquals(Status.RUNNING, result)
+        assertEquals(listOf("A", "B"), executedTaskIds)
+    }
+
+    // ==========================================
+    // 嵌套组合 (Nested Composites) 测试
+    // 测试 DSL 嵌套构建及深度执行是否正常
+    // ==========================================
+
+    @Test
+    fun `Nested Composites - Selector containing Sequence`() {
+        resetTracker()
+        val tree = selectorTree {
+            sequence {
+                +MockTask("A1", Status.SUCCESS)
+                +MockTask("A2", Status.FAILURE) // 导致第一颗树 Sequence 返回 FAILURE
+            }
+            sequence {
+                +MockTask("B1", Status.SUCCESS)
+                +MockTask("B2", Status.SUCCESS) // 第二颗树返回 SUCCESS
+            }
+            +MockTask("C1", Status.FAILURE) // Selector 短路，不执行
+        }
+
+        val result = tree.execute(taskExecutor)
+        assertEquals(Status.SUCCESS, result)
+        // 验证执行轨迹
+        assertEquals(listOf("A1", "A2", "B1", "B2"), executedTaskIds)
     }
 }

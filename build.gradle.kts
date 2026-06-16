@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "cn.solarmoon.kbehaviortree"
-version = "1.0"
+version = "1.0.0"
 
 repositories {
     mavenCentral()

@@ -1,5 +1,6 @@
 package cn.solarmoon.kbehaviortree
 
+import cn.solarmoon.kbehaviortree.node.Inverter
 import cn.solarmoon.kbehaviortree.node.Parallel
 import cn.solarmoon.kbehaviortree.node.ParallelPolicy
 import cn.solarmoon.kbehaviortree.node.Selector
@@ -33,6 +34,10 @@ abstract class CompositeBuilder {
     fun parallel(policy: ParallelPolicy = ParallelPolicy.AND, block: ParallelBuilder.() -> Unit) {
         children.add(ParallelBuilder(policy).apply(block).build())
     }
+
+    fun invert(block: InverterBuilder.() -> Unit) {
+        children.add(InverterBuilder().apply(block).build())
+    }
 }
 
 class SequenceBuilder : CompositeBuilder() {
@@ -45,6 +50,13 @@ class SelectorBuilder : CompositeBuilder() {
 
 class ParallelBuilder(private val policy: ParallelPolicy) : CompositeBuilder() {
     fun build(): Parallel = Parallel(children.toList(), policy)
+}
+
+class InverterBuilder : CompositeBuilder() {
+    fun build(): Inverter {
+        require(children.size == 1) { "Inverter 装饰器节点必须且只能包含一个子节点！" }
+        return Inverter(children.first())
+    }
 }
 
 fun sequenceTree(block: SequenceBuilder.() -> Unit): Sequence = SequenceBuilder().apply(block).build()
